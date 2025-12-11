@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebGazer 眼动追踪 & Gemini AI 分析</title>
+    <script src="https://webgazer.cs.brown.edu/webgazer.js" defer></script>
+    <!-- 引入 Markdown 解析库，用于渲染 Gemini 的回复 -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            height: 100vh;
+            width: 100vw;
+            overflow: hidden;
+            font-family: 'Segoe UI', sans-serif;
+            background-color: #f4f4f9;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+
+        /* 视线预测点（红点） */
+        #gaze-dot {
+            position: fixed;
+            width: 20px;
+            height: 20px;
+            background-color: rgba(255, 0, 0, 0.7);
+            border-radius: 50%;
+            pointer-events: none; /* 让鼠标穿透 */
+            z-index: 1000;
+            transform: translate(-50%, -50%);
+            display: none;
+            box-shadow: 0 0 15px rgba(255, 0, 0, 0.8);
+            border: 2px solid white;
+        }
+
+        /* 顶部状态栏 */
+        #status-bar {
+            position: fixed;
+            top: 20px;
+            background: white;
+            padding: 15px 30px;
+            border-radius: 30px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            z-index: 900;
+            text-align: center;
+            max-width: 90%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+        }
+
+        h2 { margin: 0; font-size: 18px; color: #333; }
+        p { margin: 0; font-size: 14px; color: #666; }
+
+        /* 按钮组 */
+        .btn-group {
+            display: flex;
+            gap: 10px;
+            margin-top: 5px;
+        }
+
+        button {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 20px;
+            cursor: pointer;
+            font-size: 13px;
+            transition: all 0.2s;
+            font-weight: 600;
+        }
+
+        #reset-btn { background: #eee; color: #333; }
+        #reset-btn:hover { background: #ddd; }
+
+        #analyze-btn { 
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); 
+            color: white; 
+            box-shadow: 0 2px 10px rgba(118, 75, 162, 0.3);
+        }
+        #analyze-btn:hover { transform: translateY(-2px); box-shadow: 0 4px 15px rgba(118, 75, 162, 0.5); }
+
+        /* API Key 输入框 */
+        #api-key-container {
+            margin-top: 5px;
+            display: flex;
+            gap: 5px;
+            align-items: center;
+        }
+        #api-key-input {
+            padding: 5px 10px;
+            border: 1px solid #ddd;
+            border-radius: 15px;
+            font-size: 12px;
+            width: 200px;
+        }
+
+        /* 校准点样式 */
+        .calibration-point {
+            position: fixed;
+            width: 30px;
+            height: 30px;
+            background-color: #e74c3c;
+            border: 3px solid #fff;
+            border-radius: 50%;
+            cursor: pointer;
+            z-index: 800;
+            transition: transform 0.2s, background-color 0.2s;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+        }
+        .calibration-point:hover { transform: scale(1.2); background-color: #c0392b; }
+        .calibration-point:active { background-color: #27ae60; }
+
+        /* 9个点的位置布局 */
+        #pt1 { top: 10%; left: 10%; }
+        #pt2 { top: 10%; left: 50%; transform: translateX(-50%); }
+        #pt3 { top: 10%; right: 10%; }
+        #pt4 { top: 50%; left: 10%; transform: translateY(-50%); }
+        #pt5 { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+        #pt6 { top: 50%; right: 10%; transform: translateY(-50%); }
+        #pt7 { bottom: 10%; left: 10%; }
+        #pt8 { bottom: 10%; left: 50%; transform: translateX(-50%); }
+        #pt9 { bottom: 10%; right: 10%; }
+
+        /* 分析报告模态框 */
+        #analysis-modal {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 80%;
+            max-width: 600px;
+            background: white;
+            padding: 30px;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.2);
+            z-index: 2000;
+            display: none;
+            max-height: 80vh;
+            overflow-y: auto;
+        }
+        #analysis-content {
+            margin-top: 20px;
+            line-height: 1.6;
+            color: #333;
+        }
+        .close-modal {
+            position: absolute;
+            top: 15px;
+            right: 20px;
+            font-size: 24px;
+            cursor: pointer;
+            color: #aaa;
+        }
+        .close-modal:hover { color: #333; }
+        
+        .loading {
+            text-align: center;
+            color: #666;
+            padding: 20px;
+        }
+        .sparkle-icon { margin-right: 5px; }
+
+        /* 背景遮罩 */
+        #modal-overlay {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.5);
+            z-index: 1999;
+            display: none;
+            backdrop-filter: blur(3px);
+        }
+
+    </style>
+</head>
+<body>
+
+    <!-- 视线指示器 -->
+    <div id="gaze-dot"></div>
+
+    <!-- 状态指示 -->
+    <div id="status-bar">
+        <div>
+            <h2 id="status-text">WebGazer 眼动追踪 + Gemini AI</h2>
+            <p id="instruction-text">请先完成9点校准，然后点击 AI 分析。</p>
+        </div>
+        
+        <div id="api-key-container">
+            <input type="password" id="api-key-input" placeholder="在此粘贴 Gemini API Key">
+        </div>
+
+        <div class="btn-group">
+            <button id="reset-btn" onclick="restart()">🔄 重新校准</button>
+            <button id="analyze-btn" onclick="triggerAIAnalysis()">✨ AI 分析我的注意力</button>
+        </div>
+    </div>
+
+    <!-- 9个校准点 -->
+    <div class="calibration-point" id="pt1" onclick="recordData(this)"></div>
+    <div class="calibration-point" id="pt2" onclick="recordData(this)"></div>
+    <div class="calibration-point" id="pt3" onclick="recordData(this)"></div>
+    <div class="calibration-point" id="pt4" onclick="recordData(this)"></div>
+    <div class="calibration-point" id="pt5" onclick="recordData(this)"></div>
+    <div class="calibration-point" id="pt6" onclick="recordData(this)"></div>
+    <div class="calibration-point" id="pt7" onclick="recordData(this)"></div>
+    <div class="calibration-point" id="pt8" onclick="recordData(this)"></div>
+    <div class="calibration-point" id="pt9" onclick="recordData(this)"></div>
+
+    <!-- AI 分析报告弹窗 -->
+    <div id="modal-overlay" onclick="closeModal()"></div>
+    <div id="analysis-modal">
+        <span class="close-modal" onclick="closeModal()">&times;</span>
+        <h2 style="color: #764ba2;">✨ Gemini 注意力潜意识报告</h2>
+        <div id="analysis-content"></div>
+    </div>
+
+    <script>
+        let clickCount = 0;
+        let gazeHistory = []; // 存储视线历史数据
+        const historyLimit = 1000; // 限制存储的数据点数量
+        let isTracking = false;
+
+        // Gemini API Configuration
+        const MODEL_NAME = "gemini-2.5-flash-preview-09-2025";
+
+        window.onload = async function() {
+            if (typeof webgazer === 'undefined') {
+                document.getElementById('status-text').innerText = "加载失败";
+                document.getElementById('instruction-text').innerText = "无法连接网络。";
+                return;
+            }
+
+            document.getElementById('status-text').innerText = "初始化中...";
+            document.getElementById('instruction-text').innerText = "请允许摄像头权限。";
+
+            await webgazer.setRegression('ridge')
+                .setGazeListener(function(data, clock) {
+                    if (data == null) return;
+                    
+                    var x = data.x;
+                    var y = data.y;
+                    
+                    // 只有在校准基本完成后才开始记录数据用于分析
+                    if (clickCount >= 10) {
+                        isTracking = true;
+                        // 节流：每隔几帧记录一次，避免数据爆炸
+                        if (Math.random() > 0.8) {
+                            trackGaze(x, y);
+                        }
+                    }
+
+                    // 移动红点
+                    var gazeDot = document.getElementById('gaze-dot');
+                    gazeDot.style.display = 'block';
+                    gazeDot.style.left = x + 'px';
+                    gazeDot.style.top = y + 'px';
+                })
+                .saveDataAcrossSessions(true)
+                .begin();
+
+            webgazer.showVideoPreview(true);
+            webgazer.showPredictionPoints(true);
+            
+            setTimeout(() => {
+                const videoContainer = document.getElementById('webgazerVideoContainer');
+                if(videoContainer) {
+                    videoContainer.style.left = '0px';
+                    videoContainer.style.top = '0px';
+                    videoContainer.style.position = 'fixed';
+                    videoContainer.style.zIndex = '9999';
+                    videoContainer.style.transform = 'scale(0.5)';
+                    videoContainer.style.transformOrigin = 'top left';
+                }
+            }, 1000);
+
+            document.getElementById('status-text').innerText = "准备就绪";
+            document.getElementById('instruction-text').innerText = "请依次点击并注视9个红点进行校准。";
+        };
+
+        // 记录视线数据
+        function trackGaze(x, y) {
+            gazeHistory.push({ x: Math.round(x), y: Math.round(y), t: Date.now() });
+            if (gazeHistory.length > historyLimit) {
+                gazeHistory.shift(); // 移除旧数据
+            }
+        }
+
+        // 校准逻辑
+        function recordData(element) {
+            clickCount++;
+            element.style.opacity = "0.5";
+            setTimeout(() => element.style.opacity = "1", 200);
+
+            if (clickCount < 10) {
+                 document.getElementById('instruction-text').innerText = `已采集校准数据: ${clickCount} 次。`;
+            } else {
+                 document.getElementById('status-text').innerText = "校准完成 / 正在记录轨迹";
+                 document.getElementById('instruction-text').innerText = "现在随意浏览屏幕，然后点击 AI 分析按钮。";
+            }
+        }
+
+        // 触发 AI 分析
+        async function triggerAIAnalysis() {
+            const apiKey = document.getElementById('api-key-input').value.trim();
+            if (!apiKey) {
+                alert("请输入 Gemini API Key 才能使用 AI 分析功能！");
+                return;
+            }
+
+            if (gazeHistory.length < 50) {
+                alert("数据不足，请多看一会儿屏幕再试！");
+                return;
+            }
+
+            // 1. 简单的本地数据统计
+            const screenW = window.innerWidth;
+            const screenH = window.innerHeight;
+            const midX = screenW / 2;
+            const midY = screenH / 2;
+
+            let quadrants = {
+                TL: 0, // Top-Left (Logic/Past)
+                TR: 0, // Top-Right (Future/Visual)
+                BL: 0, // Bottom-Left (Feelings/Dialog)
+                BR: 0  // Bottom-Right (Kinesthetic)
+            };
+
+            gazeHistory.forEach(pt => {
+                if (pt.x < midX && pt.y < midY) quadrants.TL++;
+                else if (pt.x >= midX && pt.y < midY) quadrants.TR++;
+                else if (pt.x < midX && pt.y >= midY) quadrants.BL++;
+                else quadrants.BR++;
+            });
+
+            const total = gazeHistory.length;
+            const stats = {
+                "左上区域 (过去/逻辑)": Math.round((quadrants.TL / total) * 100) + "%",
+                "右上区域 (未来/视觉)": Math.round((quadrants.TR / total) * 100) + "%",
+                "左下区域 (自省/听觉)": Math.round((quadrants.BL / total) * 100) + "%",
+                "右下区域 (感觉/情绪)": Math.round((quadrants.BR / total) * 100) + "%"
+            };
+
+            // 2. UI 显示 Loading
+            showModal();
+            const contentDiv = document.getElementById('analysis-content');
+            contentDiv.innerHTML = `<div class="loading">
+                <p>✨ 正在连接 Gemini 大脑...</p>
+                <p>正在分析您的潜意识视线轨迹...</p>
+                </div>`;
+
+            // 3. 构造 Prompt
+            const prompt = `
+                我是一个眼动追踪应用。我收集了用户在屏幕上的视线分布数据。
+                请根据这些数据，扮演一位幽默且富有洞察力的心理分析师，为用户生成一份简短的“注意力潜意识报告”。
+                
+                数据统计如下：
+                - 左上区域 (Top-Left): ${stats["左上区域 (过去/逻辑)"]}
+                - 右上区域 (Top-Right): ${stats["右上区域 (未来/视觉)"]}
+                - 左下区域 (Bottom-Left): ${stats["左下区域 (自省/听觉)"]}
+                - 右下区域 (Bottom-Right): ${stats["右下区域 (感觉/情绪)"]}
+
+                请包含以下内容：
+                1. **注意力画像**：用一个有趣的词形容用户的状态（例如“怀旧的思想家”、“焦虑的未来学家”等）。
+                2. **深度解读**：结合NLP眼动理论（左上通常代表视觉回忆，右上代表视觉构造等）胡一本正经地胡说八道，分析用户现在的心理状态。
+                3. **建议**：给出一个荒谬但有趣的建议。
+                
+                请用 Markdown 格式，语气轻松幽默，使用 Emoji。
+            `;
+
+            // 4. 调用 Gemini API
+            try {
+                const result = await callGeminiAPI(apiKey, prompt);
+                contentDiv.innerHTML = marked.parse(result);
+            } catch (error) {
+                contentDiv.innerHTML = `<p style="color:red">分析失败: ${error.message}</p>`;
+            }
+        }
+
+        async function callGeminiAPI(apiKey, textPrompt) {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL_NAME}:generateContent?key=${apiKey}`;
+            
+            const payload = {
+                contents: [{
+                    parts: [{ text: textPrompt }]
+                }]
+            };
+
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                throw new Error(`API Error: ${response.status}`);
+            }
+
+            const data = await response.json();
+            return data.candidates[0].content.parts[0].text;
+        }
+
+        function showModal() {
+            document.getElementById('modal-overlay').style.display = 'block';
+            document.getElementById('analysis-modal').style.display = 'block';
+        }
+
+        function closeModal() {
+            document.getElementById('modal-overlay').style.display = 'none';
+            document.getElementById('analysis-modal').style.display = 'none';
+        }
+
+        function restart() {
+            webgazer.clearData();
+            location.reload();
+        }
+
+        window.onbeforeunload = function() {
+            webgazer.end();
+        }
+    </script>
+</body>
+</html>
